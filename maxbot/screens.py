@@ -70,8 +70,12 @@ async def send_welcome(api: MaxApi, user: MaxUser) -> None:
     """Аналог /start в tgbot: регистрирует пользователя и показывает экран по его роли."""
     profile = await sync_to_async(services.register_user)(user)
     if profile.is_specialist:
-        await send_text(api, user.user_id, texts.GREETING_SPECIALIST.format(name=user.first_name),
-                        [[keyboards.callback_button(texts.BUTTON_MY_PROFILE, 'profile')]])
+        text = texts.GREETING_SPECIALIST.format(name=user.first_name)
+        rows = [[keyboards.callback_button(texts.BUTTON_MY_PROFILE, 'profile')]]
+        if profile.specialist_in_session:
+            text += texts.GREETING_SPECIALIST_IN_SESSION
+            rows += stop_session_rows()
+        await send_text(api, user.user_id, text, rows)
         return
     if not profile.is_client:
         await send_text(api, user.user_id, texts.GREETING_UNKNOWN.format(name=user.first_name))
@@ -80,7 +84,7 @@ async def send_welcome(api: MaxApi, user: MaxUser) -> None:
     text = texts.GREETING_CLIENT.format(name=user.first_name)
     if profile.current_specialist is not None:
         text += texts.GREETING_CURRENT_SPECIALIST.format(specialist=profile.current_specialist.name)
-        rows = [[_specialist_button(profile.current_specialist)]]
+        rows = [[_specialist_button(profile.current_specialist)], *stop_session_rows()]
     else:
         rows = _menu_rows()
     await send_text(api, user.user_id, text, rows)

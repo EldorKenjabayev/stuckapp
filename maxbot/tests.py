@@ -165,6 +165,7 @@ class MaxBotFlowTests(TestCase):
         client = self.make_client('Иван', max_user_id=100)
 
         self.handle(callback_update(100, f'contact_{specialist.id}'))
+        self.assertIn(texts.BUTTON_STOP_SESSION, self.sent_to(100)[-1]['text'])  # текст ведёт к кнопке, а не только к /stop
         self.assertIn('stop', [b['payload'] for b in keyboard_buttons(self.sent_to(100)[-1])])
         self.assertIn('stop', [b['payload'] for b in keyboard_buttons(self.sent_to(300)[-1])])
 
@@ -173,6 +174,29 @@ class MaxBotFlowTests(TestCase):
         client.refresh_from_db()
         self.assertIsNone(client.specialist_id)
         self.assertIn('menu', [b['payload'] for b in keyboard_buttons(self.sent_to(100)[-1])])
+
+    def test_client_menu_during_session_offers_stop_button(self):
+        specialist = self.make_specialist('Анна', max_user_id=300)
+        self.link(self.make_client('Иван', max_user_id=100), specialist)
+
+        self.handle(callback_update(100, 'menu'))
+
+        greeting = self.sent_to(100)[-1]
+        self.assertIn(texts.BUTTON_STOP_SESSION, greeting['text'])
+        self.assertEqual([b['payload'] for b in keyboard_buttons(greeting)], [f'specialist_{specialist.id}', 'stop'])
+
+    def test_specialist_menu_offers_stop_button_only_during_session(self):
+        specialist = self.make_specialist('Анна', max_user_id=300)
+
+        self.handle(callback_update(300, 'menu'))
+        self.assertEqual([b['payload'] for b in keyboard_buttons(self.sent_to(300)[-1])], ['profile'])
+
+        self.link(self.make_client('Иван', max_user_id=100), specialist)
+        self.handle(callback_update(300, 'menu'))
+
+        greeting = self.sent_to(300)[-1]
+        self.assertIn(texts.GREETING_SPECIALIST_IN_SESSION, greeting['text'])
+        self.assertEqual([b['payload'] for b in keyboard_buttons(greeting)], ['profile', 'stop'])
 
     def test_main_menu_button_shows_menu_without_welcome_card(self):
         self.handle(callback_update(100, 'menu'))
@@ -441,6 +465,21 @@ class WebChatBridgeTests(TestCase):
         self.session.refresh_from_db()
         self.assertFalse(self.session.is_active)
         self.assertEqual(self.api.sent[-1]['text'], texts.WEB_SESSION_EXPIRED)
+
+    def test_specialist_menu_offers_stop_button_during_web_session(self):
+        self.handle(callback_update(300, 'menu'))
+
+        self.assertEqual([b['payload'] for b in keyboard_buttons(self.api.sent[-1])], ['profile', 'stop'])
+
+    def test_menu_ignores_expired_web_session_without_closing_it(self):
+        # Закрывает её первое сообщение специалиста — с уведомлением WEB_SESSION_EXPIRED
+        ChatSession.objects.filter(pk=self.session.pk).update(expires_at=timezone.now() - timedelta(minutes=1))
+
+        self.handle(callback_update(300, 'menu'))
+
+        self.assertEqual([b['payload'] for b in keyboard_buttons(self.api.sent[-1])], ['profile'])
+        self.session.refresh_from_db()
+        self.assertTrue(self.session.is_active)
 
     def test_max_client_cannot_take_specialist_busy_in_web_chat(self):
         Client.objects.create(telegram_user=TelegramUser.objects.create(first_name='Иван', max_user_id=100))

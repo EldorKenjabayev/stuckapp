@@ -40,6 +40,7 @@ class Profile:
     is_client: bool
     is_specialist: bool
     current_specialist: SpecialistCard | None
+    specialist_in_session: bool = False
 
 
 @dataclass(frozen=True)
@@ -95,10 +96,12 @@ def get_profile(max_user_id: int) -> Profile:
     client = (Client.objects.select_related('specialist__telegram_user')
               .filter(telegram_user__max_user_id=max_user_id).first())
     current = _card(client.specialist) if client and client.specialist else None
+    specialist = Specialist.objects.filter(telegram_user__max_user_id=max_user_id).first()
     return Profile(
         is_client=client is not None,
-        is_specialist=is_specialist(max_user_id),
+        is_specialist=specialist is not None,
         current_specialist=current,
+        specialist_in_session=specialist is not None and _specialist_in_session(specialist),
     )
 
 
@@ -261,6 +264,17 @@ def _web_busy_minutes(specialist: Specialist) -> int | None:
         session.end_session()
         return None
     return max(1, session.remaining_seconds // 60)
+
+
+def _specialist_in_session(specialist: Specialist) -> bool:
+    """Сессия в боте или непросроченная веб-сессия.
+
+    Только проверка: просроченную веб-сессию завершают /stop, первое сообщение специалиста или cleanup_sessions.
+    """
+    if specialist.client_id is not None:
+        return True
+    web_session = ChatSession.objects.filter(specialist=specialist, is_active=True).first()
+    return web_session is not None and not web_session.is_expired
 
 
 def _unlink(client: Client, specialist: Specialist) -> None:
