@@ -231,9 +231,20 @@ async def contact_callback(c: CallbackQuery):
         client: dict = await get_client_by_telegram_id(telegram_client_id)
         print(f"{client=}\n")
         if not client:
-            logger.error(f"Client not found: {telegram_client_id}")
-            await c.answer("Пользователь не найден. Пожалуйста, используйте /start для регистрации.", show_alert=True)
-            return
+            # Himoya: TelegramUser mavjud bo'lsa, Client avto-yaratamiz
+            from tgbot.logics.user import get_telegram_user, get_or_create_client_sync
+            try:
+                tu = await get_telegram_user(telegram_client_id)
+            except Exception:
+                tu = None
+            is_spec = await get_specialist_by_telegram_id(telegram_client_id)
+            if tu is not None and not is_spec:
+                await get_or_create_client_sync(tu)
+                client = await get_client_by_telegram_id(telegram_client_id)
+            if not client:
+                logger.error(f"Client not found: {telegram_client_id}")
+                await c.answer("Пользователь не найден. Пожалуйста, используйте /start для регистрации.", show_alert=True)
+                return
 
         specialist_data = await get_specialist_data(specialist_id)
         if specialist_data:
@@ -442,7 +453,11 @@ async def forward_message(message: Message, state: FSMContext):
     relation_data, role = await find_active_relation(user_id)
     if relation_data:
         target_user_id = relation_data['specialist']['telegram_id'] if role == 'client' else relation_data['client']['telegram_id']
-        
+        if target_user_id is None:
+            # Собеседник пользуется только MAX-ботом — через Telegram ему не доставить
+            await message.reply("Собеседник общается через MAX — ответьте ему в MAX-боте.")
+            return
+
         try:
             if message.text:
                 await message.bot.send_message(target_user_id, message.text)

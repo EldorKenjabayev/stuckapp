@@ -6,8 +6,9 @@ import secrets
 
 
 class TelegramUser(models.Model):
-    """Пользователь Telegram"""
-    telegram_id = models.IntegerField(verbose_name='ID пользователя', unique=True)
+    """Пользователь бота: Telegram и/или MAX (у MAX-пользователя telegram_id пустой)."""
+    telegram_id = models.IntegerField(verbose_name='ID пользователя', unique=True, null=True, blank=True)
+    max_user_id = models.BigIntegerField(verbose_name='MAX ID пользователя', unique=True, null=True, blank=True)
     first_name = models.CharField(verbose_name='Имя пользователя', max_length=255)
     username = models.CharField(verbose_name='Username пользователя', max_length=255, null=True, blank=True)
     last_name = models.CharField(verbose_name='Фамилия пользователя', max_length=255, null=True, blank=True)
@@ -27,6 +28,17 @@ class TelegramUser(models.Model):
             self.token = secrets.token_hex(16)
             print(f'Generated token for {self}: {self.token}')
         super().save(*args, **kwargs)
+
+    def is_max_only_stub(self) -> bool:
+        """Профиль, который MAX-бот создал сам: без Telegram, не специалист и без активной сессии.
+
+        Такой профиль можно безопасно отвязать от MAX ID, чтобы привязать этот ID к основному профилю.
+        """
+        if self.telegram_id is not None:
+            return False
+        if Specialist.objects.filter(telegram_user=self).exists():
+            return False
+        return not Client.objects.filter(telegram_user=self, specialist__isnull=False).exists()
 
     class Meta:
         verbose_name = 'Пользователь Telegram'
@@ -75,6 +87,7 @@ class Specialist(models.Model):
     specialization = models.ForeignKey(Specialization, verbose_name='Специализация', on_delete=models.CASCADE)
     description = models.TextField(verbose_name='Описание', blank=True, null=True)
     photo_id = models.CharField(max_length=255, verbose_name='ID фото', blank=True, null=True)
+    max_photo_token = models.TextField(verbose_name='Токен фото в MAX', blank=True, null=True)
     price = models.DecimalField(verbose_name='Цена', max_digits=10, decimal_places=2, blank=True, null=True, default=0.00)
     rating = models.DecimalField(verbose_name='Рейтинг', max_digits=3, decimal_places=2, blank=True, null=True)
     is_active = models.BooleanField(verbose_name='Активен', default=True)
@@ -106,6 +119,10 @@ class Client(models.Model):
     updated_at = models.DateTimeField(verbose_name='Дата обновления', auto_now=True)
     specialist = models.OneToOneField(Specialist, verbose_name='Специалист', on_delete=models.SET_NULL, null=True, blank=True, related_name='specialist_client')
     has_used_free_session = models.BooleanField(verbose_name='Использовал бесплатную сессию', default=False)
+    connected_specialists = models.ManyToManyField(
+        'Specialist', verbose_name='Ulangan spetsialistlar (har biri 1 marta)', blank=True,
+        related_name='connected_clients'
+    )
 
     def has_specialist(self):
         return self.specialist is not None

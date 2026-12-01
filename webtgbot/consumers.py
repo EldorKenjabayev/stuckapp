@@ -7,7 +7,7 @@ from django.utils import timezone
 from django.conf import settings
 from aiogram.types import FSInputFile
 from .models import ChatSession, ChatMessage, WebUser
-from .utils import forward_web_message_to_telegram
+from .delivery import deliver_client_message
 from tgbot.dispatcher import bot
 from tgbot.models import Specialist
 
@@ -94,9 +94,9 @@ class ChatConsumer(AsyncWebsocketConsumer):
             }
         )
 
-        # 🚀 Telegramga yuborish (agar mijoz yozgan bo'lsa)
+        # 🚀 Mutaxassisga uning botida (MAX yoki Telegram) yuborish, agar mijoz yozgan bo'lsa
         if sender == 'client':
-            await forward_web_message_to_telegram(msg['id'])
+            await deliver_client_message(msg['id'])
 
     async def handle_typing(self, data):
         """Отправка индикатора печатания"""

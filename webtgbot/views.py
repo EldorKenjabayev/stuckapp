@@ -16,7 +16,7 @@ from .models import (
     SESSION_DURATION_MINUTES
 )
 from tgbot.models import Specialist, Specialization
-from .utils import forward_web_message_to_telegram
+from .delivery import SpecialistAddress, deliver_client_message, notify_session_ended, notify_session_started
 
 
 logger = logging.getLogger(__name__)
@@ -334,7 +334,7 @@ def create_session(request):
         # В модели Specialist поле client указывает на активного ТГ-клиента
         if specialist.client is not None:
             return JsonResponse({
-                'error': 'Этот специалист сейчас проводит консультацию в Telegram.'
+                'error': 'Этот специалист сейчас проводит консультацию в мессенджере.'
             }, status=400)
 
         session = ChatSession.objects.create(
@@ -343,18 +343,11 @@ def create_session(request):
             expires_at=timezone.now() + timezone.timedelta(minutes=SESSION_DURATION_MINUTES),
         )
 
+        # Mutaxassisga uning botida xabar: MAX ID bo'lsa MAX'ga, aks holda Telegram'ga
         try:
-            telegram_id = specialist.telegram_user.telegram_id
-            if telegram_id:
-                from asgiref.sync import async_to_sync
-                from tgbot.logics.notify import notify_web_session
-                async_to_sync(notify_web_session)(
-                    specialist_telegram_id=telegram_id,
-                    client_name=client.name,
-                    session_id=session.id
-                )
+            async_to_sync(notify_session_started)(SpecialistAddress.of(specialist), client.name, session.id)
         except Exception as e:
-            logger.error(f"Telegram notify yuborishda xatolik: {e}")
+            logger.error(f"Mutaxassisga yangi sessiya xabarini yuborishda xatolik: {e}")
 
         return JsonResponse({
             'success': True,
@@ -390,13 +383,9 @@ def stop_session(request):
             return JsonResponse({'error': 'Специалисты могут завершать чат только через Telegram'}, status=403)
 
         # Specialist ma'lumotlarini oldindan saqlaymiz
-        specialist_tg_id = None
         client_name = session.client.name
         session_id_val = session.id
-        try:
-            specialist_tg_id = session.specialist.telegram_user.telegram_id
-        except Exception:
-            pass
+        specialist_address = SpecialistAddress.of(session.specialist)
 
         # Sessiyani tugatamiz
         session.end_session()
@@ -414,16 +403,11 @@ def stop_session(request):
         except Exception as ws_err:
             logger.error(f"WebSocket session_expired yuborishda xato: {ws_err}")
 
-        # 2. Specialistga Telegram orqali xabar yuboramiz
-        if specialist_tg_id:
-            try:
-                from tgbot.logics.notify import notify_session_ended
-                async_to_sync(notify_session_ended)(
-                    specialist_telegram_id=specialist_tg_id,
-                    client_name=client_name
-                )
-            except Exception as tg_err:
-                logger.error(f"Specialistga xabar yuborishda xato: {tg_err}")
+        # 2. Mutaxassisga uning botida (MAX yoki Telegram) xabar yuboramiz
+        try:
+            async_to_sync(notify_session_ended)(specialist_address, client_name)
+        except Exception as notify_err:
+            logger.error(f"Specialistga xabar yuborishda xato: {notify_err}")
 
         return JsonResponse({'success': True})
     except Exception as e:
@@ -483,8 +467,8 @@ def upload_file(request):
             file=file,
         )
 
-        # 🚀 Telegramga (mutaxassisga) yuborish
-        async_to_sync(forward_web_message_to_telegram)(msg.id)
+        # 🚀 Mutaxassisga uning botida (MAX yoki Telegram) yuborish
+        async_to_sync(deliver_client_message)(msg.id)
 
         return JsonResponse({
             'success': True,

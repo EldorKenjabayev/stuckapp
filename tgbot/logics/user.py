@@ -13,30 +13,6 @@ logger.add("debug.log",
            format="{time} {level} {message} | {name}:{function}:{line}",
            level="DEBUG")
 
-def timing_decorator(func):
-    def wrapper(*args, **kwargs):
-        start_time = time.time()
-        result = func(*args, **kwargs)
-        end_time = time.time()
-        execution_time = end_time - start_time
-        print(f"Execution time for {func.__name__}: {execution_time:.4f} seconds")
-        return result
-
-    return wrapper
-
-
-@timing_decorator
-@sync_to_async
-def get_client_by_telegram_id(telegram_id: int) -> dict:
-    """Получение клиента по ID Telegram."""
-    try:
-        client = Client.objects.get(telegram_user__telegram_id=telegram_id)
-        return model_to_dict(client)
-    except Client.DoesNotExist:
-        logger.error(f"Client with telegram_id={telegram_id} does not exist.")
-        return {}
-
-
 @sync_to_async
 def create_telegram_user(telegram_id: int, first_name: str, last_name: str, username: str) -> tuple:
     """Создание пользователя Telegram
@@ -50,8 +26,8 @@ def create_telegram_user(telegram_id: int, first_name: str, last_name: str, user
             telegram_id=telegram_id,  # Убедитесь, что здесь используется правильное имя поля
             defaults={'first_name': first_name, 'last_name': last_name, 'username': username}
         )
-    if created:
-        Client.objects.create(telegram_user=user)
+    if not Specialist.objects.filter(telegram_user=user).exists():
+        Client.objects.get_or_create(telegram_user=user)
     return user, created
 
 
@@ -147,12 +123,23 @@ async def get_or_create_telegram_user(telegram_id, first_name, username):
 
 @sync_to_async
 def get_client_by_telegram_id(telegram_id) -> dict or None:
-    """"""
     try:
-        telegram_user = TelegramUser.objects.get(telegram_id=telegram_id)
-        client = Client.objects.get(telegram_user=telegram_user)
-        print(f"get_client_by_telegram_id: {client}")
-        return model_to_dict(client)
+        client = Client.objects.select_related('telegram_user').get(telegram_user__telegram_id=telegram_id)
+        tu = client.telegram_user
+        return {
+            'id': client.id,
+            'name': client.name,
+            'phone_number': client.phone_number,
+            'photo_id': client.photo_id,
+            'specialist': client.specialist_id,
+            'has_used_free_session': client.has_used_free_session,
+            'telegram_user': {
+                'telegram_id': tu.telegram_id,
+                'first_name': tu.first_name,
+                'last_name': tu.last_name,
+                'username': tu.username,
+            },
+        }
     except Client.DoesNotExist:
         return None
 

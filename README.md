@@ -242,6 +242,9 @@ python manage.py createsuperuser
 # Telegram bot
 python manage.py startbot
 
+# MAX bot (separate process, token from MAX_BOT_TOKEN env)
+python manage.py startmaxbot
+
 # Web server with WebSocket support
 daphne Fenix.asgi:application
 
@@ -254,6 +257,32 @@ daphne Fenix.asgi:application
 ### Bot Token
 Set via Django Admin (`/admin/`):
 1. Tgbot → Telegram bot tokens → Add
+
+### MAX Bot (`maxbot`)
+The MAX bot runs alongside the Telegram bot on the same database and session rules
+(`tgbot` models).
+
+Web chat routing (`webtgbot/delivery.py`): the web shows all active specialists. A web client's messages
+and session notifications go to the specialist's messenger — **MAX if the specialist has a MAX ID**,
+otherwise Telegram (if sending to MAX fails and a Telegram ID exists, Telegram is used as a fallback).
+The specialist's replies from MAX are saved to the web chat and pushed to the browser through the Redis
+channel layer (`maxbot/web_chat.py`). The web server process therefore needs the same `MAX_*` env vars
+as the MAX bot.
+
+- Env: `MAX_BOT_TOKEN` (required), `MAX_API_URL`, `MAX_CA_BUNDLE`, `MAX_REQUESTS_CHAT_ID` — see `.env.example`.
+- `platform-api2.max.ru` uses a certificate signed by **Russian Trusted Root CA** (Mintsifry).
+  Install it into the system trust store or point `MAX_CA_BUNDLE` to the `.pem` file.
+- Linking an existing user (e.g. a Telegram specialist) to MAX: the person sends `/id` to the MAX bot,
+  the admin puts that number into **Пользователи Telegram → MAX ID**. A profile the MAX bot created
+  automatically for the same ID is unlinked (not deleted).
+- Only active specialists with a MAX ID are listed in MAX; specialists without a Telegram ID are hidden
+  in the Telegram bot.
+- Admin has two separate sections: **«Telegram бот»** (users with a Telegram ID) and **«MAX бот»**
+  (users with a MAX ID; proxy models in `maxbot/models.py`, no extra tables). A specialist linked to both
+  bots appears in both sections; «Есть в MAX» / «Есть в Telegram» columns and filters show the link.
+  Specializations are shared by both bots.
+- Specialist photos are not shared: Telegram `photo_id` cannot be used in MAX. A specialist sends a photo
+  to the MAX bot (outside a session) and it is saved to `max_photo_token`.
 
 ### Session Duration
 Edit `SESSION_DURATION_MINUTES` in `webtgbot/models.py` (default: 30)

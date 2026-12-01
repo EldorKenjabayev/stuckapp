@@ -1,4 +1,5 @@
 from django.utils import timezone
+from django.db import transaction, IntegrityError
 
 from asgiref.sync import sync_to_async
 from django.forms import model_to_dict
@@ -24,7 +25,10 @@ def get_specializations():
 @sync_to_async
 def get_specialist_dict(specialization_id: int):
     """Get specialists by specialization id and return as list of dicts including TelegramUser info."""
-    specialists = Specialist.objects.filter(specialization_id=specialization_id).select_related('telegram_user').all()
+    # Специалисты только из MAX (без telegram_id) в Telegram недоступны
+    specialists = Specialist.objects.filter(
+        specialization_id=specialization_id, telegram_user__telegram_id__isnull=False
+    ).select_related('telegram_user').all()
     print(f"{specialists=}\n")
     specialist_dicts = []
     for specialist in specialists:
@@ -46,7 +50,7 @@ def get_specialist_dict(specialization_id: int):
 @sync_to_async
 def get_specialists_dict():
     """Get specialists by specialization id and return as list of dicts including TelegramUser info."""
-    specialist = Specialist.objects.order_by('?').first()
+    specialist = Specialist.objects.filter(telegram_user__telegram_id__isnull=False).order_by('?').first()
     specialist_dict = model_to_dict(specialist,
                                     fields=['id', 'name', 'specialization', 'description', 'price', 'rating',
                                             'photo_id', 'is_active'])
@@ -72,9 +76,17 @@ def is_specialist_busy(specialist_id: int):
     if not specialist:
         return True, "Специалист не найден."
 
-    # 1. TG dagi bandlikni tekshirish
+    # 1. TG dagi bandlikni tekshirish (stale: 24 soatdan oshgan bo'lsa avto-uzamiz)
     if specialist.client:
-        return True, "Специалист сейчас занят (в Telegram-боте) с другим пользователем."
+        if specialist.client.updated_at < timezone.now() - timezone.timedelta(hours=24):
+            stale_cl = specialist.client
+            stale_cl.specialist = None
+            stale_cl.save()
+            specialist.client = None
+            specialist.save()
+            print(f"is_busy: stale bog'lanish uzildi spec {specialist_id} - client {stale_cl.id}")
+        else:
+            return True, "Специалист сейчас занят (в Telegram-боте) с другим пользователем."
 
     # 2. Web dagi bandlikni tekshirish
     web_session = ChatSession.objects.filter(specialist_id=specialist_id, is_active=True).first()
@@ -97,10 +109,18 @@ def create_relation(client_id: int, specialist_id: int):
         if client is None or specialist is None:
             print(f"Either client with ID {client_id} or specialist with ID {specialist_id} does not exist.")
             return False, "Клиент или специалист не найден."
-        # Проверяем, есть ли у специалиста уже клиент в ТГ
+        # Проверяем, есть ли у специалиста уже клиент в ТГ (stale: 24 soatdan oshgan bo'lsa avto-uzamiz)
         if specialist.client is not None:
-            print(f"Specialist with ID {specialist_id} already has a client.")
-            return False, "Специалист сейчас занят (в Telegram-боте) с другим пользователем."
+            if specialist.client.updated_at < timezone.now() - timezone.timedelta(hours=24):
+                stale_cl = specialist.client
+                stale_cl.specialist = None
+                stale_cl.save()
+                specialist.client = None
+                specialist.save()
+                print(f"create_relation: stale bog'lanish uzildi spec {specialist_id} - client {stale_cl.id}")
+            else:
+                print(f"Specialist with ID {specialist_id} already has a client.")
+                return False, "Специалист сейчас занят (в Telegram-боте) с другим пользователем."
 
         # Проверяем, есть ли у специалиста активная ВЕБ-сессия
         from webtgbot.models import ChatSession
@@ -117,14 +137,20 @@ def create_relation(client_id: int, specialist_id: int):
             print(f"Client with ID {client_id} already has a specialist.")
             return False, "У вас уже есть активная сессия."
 
-        # Проверяем, использовал ли клиент уже бесплатную сессию
-        if client.has_used_free_session:
-            return False, "Вы уже использовали свою бесплатную 30-минутную сессию."
-        # Устанавливаем связь
-        client.specialist = specialist
-        client.save()
-        specialist.client = client
-        specialist.save()
+        # Проверяем, использовал ли клиент бесплатную сессию с этим специалистом
+        if client.connected_specialists.filter(id=specialist_id).exists():
+            return False, "Вы уже использовали бесплатную сессию с этим специалистом."
+        # Устанавливаем связь (atomic: nosoz holat yaratmaslik uchun)
+        try:
+            with transaction.atomic():
+                client.specialist = specialist
+                client.save()
+                specialist.client = client
+                specialist.save()
+                client.connected_specialists.add(specialist)  # juftlikni eslab qolish (1 marta)
+        except IntegrityError as ie:
+            print(f"IntegrityError: {ie}")
+            return False, "Специалист уже занят. Попробуйте позже."
         print(f"New relation created between {client} and {specialist}\n")
         return True, ""
     except (Client.DoesNotExist, Specialist.DoesNotExist) as e:
@@ -225,7 +251,6 @@ def end_active_relation(telegram_id: int):
             client.specialist.client = None
             client.specialist.save()
             client.specialist = None
-            client.has_used_free_session = True # Помечаем, что сессия была использована
             client.save()
             print(f"Relation ended for client {client}")
             return True
@@ -236,7 +261,6 @@ def end_active_relation(telegram_id: int):
         specialist = Specialist.objects.get(telegram_user__telegram_id=telegram_id)
         if specialist.client:
             specialist.client.specialist = None
-            specialist.client.has_used_free_session = True # Помечаем для клиента
             specialist.client.save()
             specialist.client = None
             specialist.save()
