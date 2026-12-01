@@ -12,7 +12,7 @@ from django.contrib import admin
 from django.test import SimpleTestCase, TestCase, override_settings
 from django.utils import timezone
 
-from maxbot import outbound, texts
+from maxbot import outbound, staff, texts
 from maxbot.api import MaxApiError, upload_payload
 from maxbot.bot import MaxBot
 from maxbot.forwarding import plan_outgoing
@@ -21,7 +21,7 @@ from maxbot.profile import parse_price
 from maxbot.web_chat import safe_extension
 from tgbot.admin import TelegramUserAdmin, TelegramUserAdminForm
 from tgbot.models import Client, Specialist, Specialization, TelegramUser
-from webtgbot.models import ChatMessage, ChatSession, WebUser
+from webtgbot.models import ChatMessage, ChatSession, UserRequest, WebUser
 
 IN_MEMORY_CHANNEL_LAYER = {'default': {'BACKEND': 'channels.layers.InMemoryChannelLayer'}}
 
@@ -154,10 +154,11 @@ class MaxBotFlowTests(TestCase):
         self.assertNotIn('attachments', self.api.sent[0])
         self.assertIn('Привет', self.api.sent[-1]['text'])
 
-    def test_start_command_does_not_repeat_welcome_card(self):
+    def test_start_command_also_shows_welcome_card(self):
         self.handle(message_update(100, '/start'))
 
-        self.assertNotIn(texts.WELCOME_CARD, [message['text'] for message in self.api.sent])
+        self.assertEqual(self.api.sent[0]['text'], texts.WELCOME_CARD)
+        self.assertIn('Привет', self.api.sent[-1]['text'])
 
     def test_session_messages_have_stop_button_and_it_ends_session(self):
         specialist = self.make_specialist('Анна', max_user_id=300)
@@ -173,11 +174,12 @@ class MaxBotFlowTests(TestCase):
         self.assertIsNone(client.specialist_id)
         self.assertIn('menu', [b['payload'] for b in keyboard_buttons(self.sent_to(100)[-1])])
 
-    def test_main_menu_button_shows_menu(self):
+    def test_main_menu_button_shows_menu_without_welcome_card(self):
         self.handle(callback_update(100, 'menu'))
 
         payloads = [button['payload'] for button in keyboard_buttons(self.api.sent[-1])]
         self.assertEqual(payloads, ['list', 'tinder', 'supgroups', 'leave_query'])
+        self.assertNotIn(texts.WELCOME_CARD, [message['text'] for message in self.api.sent])
 
     def test_specialist_card_has_main_menu_button(self):
         specialist = self.make_specialist('Анна', max_user_id=300)
@@ -344,20 +346,36 @@ class MaxBotFlowTests(TestCase):
 
     # ─── Заявка ───────────────────────────────────────────
 
-    def test_request_is_sent_to_admins_when_no_chat_configured(self):
-        TelegramUser.objects.create(first_name='Админ', max_user_id=900, is_admin=True)
+    def send_request(self, notified=True):
+        with mock.patch('maxbot.staff.notify_telegram_group', return_value=notified) as notify:
+            for text in ('/request', 'Иван', 'Не могу спать'):
+                self.handle(message_update(100, text))
+        return notify
 
-        for text in ('/request', 'Иван', 'Не могу спать'):
-            self.handle(message_update(100, text))
+    def test_request_is_saved_and_sent_to_telegram_staff_group(self):
+        notify = self.send_request()
 
-        self.assertIn('Не могу спать', self.sent_to(900)[-1]['text'])
+        saved = UserRequest.objects.get()
+        self.assertEqual((saved.name, saved.problem), ('Иван', 'Не могу спать'))
+        self.assertIn('MAX', saved.contact)
+        self.assertIn('Не могу спать', notify.await_args.args[0])
         self.assertEqual(self.sent_to(100)[-1]['text'], texts.REQUEST_SENT)
 
-    def test_request_reports_failure_without_destination(self):
-        for text in ('/request', 'Иван', 'Не могу спать'):
-            self.handle(message_update(100, text))
+    def test_request_is_kept_even_if_telegram_group_is_unavailable(self):
+        self.send_request(notified=False)
 
-        self.assertEqual(self.sent_to(100)[-1]['text'], texts.REQUEST_FAILED)
+        self.assertEqual(UserRequest.objects.count(), 1)
+        self.assertEqual(self.sent_to(100)[-1]['text'], texts.REQUEST_SENT)
+
+    def test_request_also_goes_to_max_chat_when_configured(self):
+        self.bot.requests_chat_id = -555
+
+        self.send_request()
+
+        self.assertIn('Не могу спать', [m for m in self.api.sent if m.get('chat_id') == -555][-1]['text'])
+
+    def test_telegram_notification_is_skipped_without_token(self):
+        self.assertFalse(async_to_sync(staff.notify_telegram_group)('текст', ''))
 
 
 @override_settings(CHANNEL_LAYERS=IN_MEMORY_CHANNEL_LAYER)

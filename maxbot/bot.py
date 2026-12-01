@@ -5,8 +5,9 @@ from dataclasses import dataclass
 from html import escape
 
 from asgiref.sync import sync_to_async
+from django.db import DatabaseError
 
-from maxbot import forwarding, keyboards, screens, services, texts, web_chat
+from maxbot import forwarding, keyboards, screens, services, staff, texts, web_chat
 from maxbot.api import MaxApi, MaxApiError
 from maxbot.profile import ProfileFlow
 from maxbot.updates import IncomingMessage, MaxUser
@@ -32,7 +33,7 @@ class MaxBot:
         self.profile = ProfileFlow(api)
         self.welcome = screens.WelcomeCard()
         self._commands = {
-            'start': self._cmd_start,
+            'start': self._start_with_welcome,
             'list': self._show_specializations,
             'tinder': self._show_tinder,
             'groups': self._show_support_groups,
@@ -65,8 +66,13 @@ class MaxBot:
     # ─── Типы обновлений ──────────────────────────────────
 
     async def _on_bot_started(self, update: dict) -> None:
-        """Нажата кнопка «Начать»: карточка как описание бота в Telegram, затем приветствие с меню."""
-        user = MaxUser.from_payload(update['user'])
+        await self._start_with_welcome(MaxUser.from_payload(update['user']))
+
+    async def _start_with_welcome(self, user: MaxUser) -> None:
+        """«Начать» и /start: карточка как описание бота в Telegram, затем приветствие с меню.
+
+        Кнопка «Главное меню» показывает только приветствие, без карточки.
+        """
         try:
             await self.welcome.send(self.api, user.user_id)
         except MaxApiError as error:  # без карточки приветствие всё равно должно дойти
@@ -262,26 +268,30 @@ class MaxBot:
         await screens.send_text(self.api, user.user_id, texts.REQUEST_SENT if delivered else texts.REQUEST_FAILED)
 
     async def _deliver_request(self, user: MaxUser, name: str, problem: str) -> bool:
-        """Заявка уходит в MAX-чат сотрудников, а если он не задан — админам с MAX ID."""
+        """Как заявки с сайта: сохраняем в «Запросы пользователей» и шлём в Telegram-группу сотрудников.
+
+        Дополнительно — в MAX-чат, если задан MAX_REQUESTS_CHAT_ID. Успех = заявка сохранена в базе.
+        """
         user_label = f'{user.first_name} @{user.username}' if user.username else user.first_name
-        report = texts.REQUEST_FOR_STAFF.format(user=user_label, user_id=user.user_id, name=name,
-                                                problem=problem)[:MAX_TEXT_LENGTH]
-        if self.requests_chat_id is not None:
-            targets = [{'chat_id': self.requests_chat_id}]
-        else:
-            targets = [{'user_id': admin_id} for admin_id in await sync_to_async(services.admin_max_ids)()]
-        if not targets:
-            logger.error('Заявку некуда отправить: не задан MAX_REQUESTS_CHAT_ID и нет админов с MAX ID')
+        try:
+            await sync_to_async(staff.save_request)(name, f'MAX: {user_label} (ID {user.user_id})', problem)
+        except DatabaseError as error:
+            logger.error('Не удалось сохранить заявку из MAX: %s', error)
             return False
 
-        delivered = False
-        for target in targets:
+        report = texts.REQUEST_FOR_STAFF.format(user=user_label, user_id=user.user_id, name=name,
+                                                problem=problem)[:MAX_TEXT_LENGTH]
+        token = await sync_to_async(staff.telegram_bot_token)()
+        notified = await staff.notify_telegram_group(report, token)
+        if self.requests_chat_id is not None:
             try:
-                await self.api.send_message(**target, text=report)
-                delivered = True
+                await self.api.send_message(chat_id=self.requests_chat_id, text=report)
+                notified = True
             except MaxApiError as error:
-                logger.error('Не удалось отправить заявку получателю %s: %s', target, error)
-        return delivered
+                logger.error('Не удалось отправить заявку в MAX-чат сотрудников: %s', error)
+        if not notified:
+            logger.error('Заявка сохранена в «Запросы пользователей», но в чаты сотрудников не доставлена')
+        return True
 
     # ─── Отправка ─────────────────────────────────────────
 

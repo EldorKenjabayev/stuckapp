@@ -109,9 +109,10 @@ REQUEST_ASK_PROBLEM = 'Опишите вашу проблему:'
 REQUEST_SENT = 'Заявка отправлена!\n\nВ ближайшее время с вами свяжется наш специалист'
 REQUEST_FAILED = 'Не удалось отправить заявку. Попробуйте позже.'
 REQUEST_FOR_STAFF = (
-    'Пользователь {user} (MAX ID: {user_id}) оставил заявку!\n\n'
-    ' Имя: {name}\n'
-    ' Проблема: {problem}'
+    '🆕 Новая заявка из MAX!\n\n'
+    '👤 Имя: {name}\n'
+    '📱 MAX: {user} (ID {user_id})\n'
+    '📝 Проблема: {problem}'
 )
 
 SPECIALIST_BUSY_IN_WEB = 'Специалист занят в веб-чате. Освободится примерно через {minutes} мин.'
