@@ -133,6 +133,60 @@ class MaxBotFlowTests(TestCase):
         payloads = [button['payload'] for button in keyboard_buttons(self.api.sent[-1])]
         self.assertEqual(payloads, ['list', 'tinder', 'supgroups', 'leave_query'])
 
+    # ─── Приветствие и кнопки ─────────────────────────────
+
+    def test_bot_started_sends_welcome_card_with_image_first(self):
+        self.handle({'update_type': 'bot_started', 'chat_id': 5, 'user': user_payload(100)})
+        self.handle({'update_type': 'bot_started', 'chat_id': 6, 'user': user_payload(101)})
+
+        card = self.api.sent[0]
+        self.assertEqual(card['text'], texts.WELCOME_CARD)
+        self.assertIn('https://max.ru/channel_stuck', card['text'])
+        self.assertEqual(card['attachments'], [{'type': 'image', 'payload': {'token': 'tok.image'}}])
+        self.assertEqual(len(self.api.uploads), 1)  # картинка загружается один раз
+
+    def test_welcome_card_is_sent_without_image_if_upload_fails(self):
+        self.api.fail_upload_types = {'image'}
+
+        self.handle({'update_type': 'bot_started', 'chat_id': 5, 'user': user_payload(100)})
+
+        self.assertEqual(self.api.sent[0]['text'], texts.WELCOME_CARD)
+        self.assertNotIn('attachments', self.api.sent[0])
+        self.assertIn('Привет', self.api.sent[-1]['text'])
+
+    def test_start_command_does_not_repeat_welcome_card(self):
+        self.handle(message_update(100, '/start'))
+
+        self.assertNotIn(texts.WELCOME_CARD, [message['text'] for message in self.api.sent])
+
+    def test_session_messages_have_stop_button_and_it_ends_session(self):
+        specialist = self.make_specialist('Анна', max_user_id=300)
+        client = self.make_client('Иван', max_user_id=100)
+
+        self.handle(callback_update(100, f'contact_{specialist.id}'))
+        self.assertIn('stop', [b['payload'] for b in keyboard_buttons(self.sent_to(100)[-1])])
+        self.assertIn('stop', [b['payload'] for b in keyboard_buttons(self.sent_to(300)[-1])])
+
+        self.handle(callback_update(100, 'stop'))
+
+        client.refresh_from_db()
+        self.assertIsNone(client.specialist_id)
+        self.assertIn('menu', [b['payload'] for b in keyboard_buttons(self.sent_to(100)[-1])])
+
+    def test_main_menu_button_shows_menu(self):
+        self.handle(callback_update(100, 'menu'))
+
+        payloads = [button['payload'] for button in keyboard_buttons(self.api.sent[-1])]
+        self.assertEqual(payloads, ['list', 'tinder', 'supgroups', 'leave_query'])
+
+    def test_specialist_card_has_main_menu_button(self):
+        specialist = self.make_specialist('Анна', max_user_id=300)
+
+        self.handle(callback_update(100, f'specialist_{specialist.id}'))
+
+        self.assertEqual([b['payload'] for b in keyboard_buttons(self.api.sent[-1])],
+                         [f'contact_{specialist.id}', 'menu'])
+
     def test_start_does_not_overwrite_telegram_profile_names(self):
         specialist = self.make_specialist('Анна', max_user_id=200, telegram_id=1)
 
@@ -156,7 +210,7 @@ class MaxBotFlowTests(TestCase):
         self.handle(callback_update(100, f'special_{self.specialization.id}'))
 
         payloads = [button['payload'] for button in keyboard_buttons(self.api.sent[-1])]
-        self.assertEqual(payloads, [f'specialist_{reachable.id}'])
+        self.assertEqual(payloads, [f'specialist_{reachable.id}', 'menu'])
 
     def test_long_specialist_list_is_split_into_pages(self):
         for index in range(31):
@@ -164,7 +218,9 @@ class MaxBotFlowTests(TestCase):
 
         self.handle(callback_update(100, f'special_{self.specialization.id}'))
 
-        self.assertEqual([len(keyboard_buttons(message)) for message in self.api.sent], [30, 1])
+        # 30 специалистов, затем последний + кнопка «Главное меню»
+        self.assertEqual([len(keyboard_buttons(message)) for message in self.api.sent], [30, 2])
+        self.assertEqual(keyboard_buttons(self.api.sent[-1])[-1]['payload'], 'menu')
 
     # ─── Сессии ───────────────────────────────────────────
 
@@ -481,6 +537,15 @@ class UploadAndOutboundTests(SimpleTestCase):
         self.assertEqual(safe_extension('page.html', 'text/html'), '.bin')
         self.assertEqual(safe_extension('report.PDF', None), '.pdf')
         self.assertEqual(safe_extension(None, 'image/jpeg; charset=binary'), '.jpg')
+
+    def test_web_session_notification_has_stop_button(self):
+        fake = FakeMaxApi()
+
+        with mock.patch('maxbot.outbound.open_api', return_value=fake):
+            async_to_sync(outbound.send_text)(300, 'Новая веб-сессия', 'html', with_stop_button=True)
+
+        buttons = fake.sent[-1]['attachments'][0]['payload']['buttons']
+        self.assertEqual(buttons[0][0]['payload'], 'stop')
 
     def test_web_voice_rejected_by_max_is_sent_as_file(self):
         fake = FakeMaxApi()

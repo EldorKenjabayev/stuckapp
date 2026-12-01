@@ -1,6 +1,9 @@
 """Экраны бота: приветствие, меню, списки и карточки специалистов."""
+import asyncio
 import logging
+from pathlib import Path
 
+import aiohttp
 from asgiref.sync import sync_to_async
 
 from maxbot import keyboards, services, texts
@@ -11,6 +14,49 @@ from maxbot.updates import MaxUser
 logger = logging.getLogger(__name__)
 
 MAX_TEXT_LENGTH = 4000
+WELCOME_IMAGE = Path(__file__).resolve().parent / 'assets' / 'welcome.jpg'
+UPLOAD_ERRORS = (MaxApiError, aiohttp.ClientError, asyncio.TimeoutError, OSError)
+
+
+class WelcomeCard:
+    """Приветственная карточка — как описание бота в Telegram: картинка и текст.
+
+    В MAX нет описания с картинкой до нажатия «Начать», поэтому карточка приходит первым сообщением.
+    Картинка загружается в MAX один раз за запуск бота; если загрузка не удалась — карточка уходит без неё.
+    """
+
+    def __init__(self, image_path: Path = WELCOME_IMAGE):
+        self._image_path = image_path
+        self._photo_payload: dict | None = None
+
+    async def send(self, api: MaxApi, user_id: int) -> None:
+        photo = await self._photo(api)
+        if photo is not None:
+            try:
+                await api.send_message(user_id=user_id, text=texts.WELCOME_CARD,
+                                       attachments=[{'type': 'image', 'payload': photo}])
+                return
+            except MaxApiError as error:
+                logger.warning('Приветственная картинка не отправилась (%s) — отправляю текст', error.code)
+                self._photo_payload = None  # при следующем приветствии загрузим заново
+        await api.send_message(user_id=user_id, text=texts.WELCOME_CARD)
+
+    async def _photo(self, api: MaxApi) -> dict | None:
+        if self._photo_payload is None:
+            try:
+                self._photo_payload = await api.upload(str(self._image_path), 'image')
+            except UPLOAD_ERRORS as error:
+                logger.warning('Не удалось загрузить приветственную картинку: %s', error)
+                return None
+        return self._photo_payload
+
+
+def stop_session_rows() -> list[list[dict]]:
+    return [[keyboards.callback_button(texts.BUTTON_STOP_SESSION, 'stop')]]
+
+
+def main_menu_rows() -> list[list[dict]]:
+    return [[keyboards.callback_button(texts.BUTTON_MAIN_MENU, 'menu')]]
 
 
 async def send_text(api: MaxApi, user_id: int, text: str, rows: list[list[dict]] | None = None,
@@ -78,7 +124,7 @@ async def send_tinder(api: MaxApi, user_id: int) -> None:
 
 async def send_support_groups(api: MaxApi, user_id: int) -> None:
     rows = [[keyboards.link_button(title, url)] for title, url in texts.SUPPORT_GROUPS]
-    await send_text(api, user_id, texts.SUPPORT_GROUPS_TITLE, rows)
+    await send_text(api, user_id, texts.SUPPORT_GROUPS_TITLE, [*rows, *main_menu_rows()])
 
 
 async def send_specialist_card(api: MaxApi, user_id: int, card: SpecialistCard, with_next_button: bool) -> None:
@@ -88,7 +134,7 @@ async def send_specialist_card(api: MaxApi, user_id: int, card: SpecialistCard, 
     row = [keyboards.callback_button(texts.BUTTON_CHAT, f'contact_{card.id}')]
     if with_next_button:
         row.append(keyboards.callback_button(texts.BUTTON_NEXT, 'tinder'))
-    await send_card(api, user_id, text, card.photo_token, [row])
+    await send_card(api, user_id, text, card.photo_token, [row, *main_menu_rows()])
 
 
 async def send_card(api: MaxApi, user_id: int, text: str, photo_token: str | None,
@@ -121,10 +167,17 @@ def _specialist_button(card: SpecialistCard) -> dict:
 
 async def send_button_list(api: MaxApi, user_id: int, title: str, continued_title: str, buttons: list[dict],
                            empty_text: str) -> None:
-    """MAX принимает не более 30 рядов кнопок — длинный список уходит несколькими сообщениями."""
+    """MAX принимает не более 30 рядов кнопок — длинный список уходит несколькими сообщениями.
+
+    Под последним сообщением — кнопка «Главное меню» (если на странице есть место, иначе отдельным рядом-сообщением).
+    """
     pages = keyboards.one_per_row(buttons)
     if not pages:
-        await send_text(api, user_id, empty_text)
+        await send_text(api, user_id, empty_text, main_menu_rows())
         return
+    if len(pages[-1]) < keyboards.MAX_KEYBOARD_ROWS:
+        pages[-1] = [*pages[-1], *main_menu_rows()]
+    else:
+        pages.append(main_menu_rows())
     for index, rows in enumerate(pages):
         await send_text(api, user_id, title if index == 0 else continued_title, rows)

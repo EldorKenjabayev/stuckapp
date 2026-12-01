@@ -7,6 +7,7 @@ import logging
 
 from django.conf import settings
 
+from maxbot import keyboards, texts
 from maxbot.api import MaxApi, MaxApiError
 
 logger = logging.getLogger(__name__)
@@ -22,9 +23,15 @@ def open_api() -> MaxApi:
     return MaxApi(settings.MAX_BOT_TOKEN, settings.MAX_API_URL, settings.MAX_CA_BUNDLE)
 
 
-async def send_text(max_user_id: int, text: str, text_format: str | None = None) -> None:
+async def send_text(max_user_id: int, text: str, text_format: str | None = None,
+                    with_stop_button: bool = False) -> None:
+    """with_stop_button — кнопка «Завершить сессию» (её обрабатывает MAX-бот как /stop)."""
+    attachments = None
+    if with_stop_button:
+        attachments = [keyboards.inline_keyboard([[keyboards.callback_button(texts.BUTTON_STOP_SESSION, 'stop')]])]
     async with open_api() as api:
-        await api.send_message(user_id=max_user_id, text=text[:MAX_TEXT_LENGTH], text_format=text_format)
+        await api.send_message(user_id=max_user_id, text=text[:MAX_TEXT_LENGTH], attachments=attachments,
+                               text_format=text_format)
 
 
 async def send_web_message(max_user_id: int, message_type: str, text: str, file_path: str | None) -> None:

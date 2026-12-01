@@ -49,7 +49,8 @@ class SpecialistAddress:
 async def notify_session_started(address: SpecialistAddress, client_name: str, session_id: int) -> None:
     async def via_max():
         await outbound.send_text(address.max_user_id,
-                                 max_texts.WEB_SESSION_STARTED.format(client=escape(client_name)), 'html')
+                                 max_texts.WEB_SESSION_STARTED.format(client=escape(client_name)), 'html',
+                                 with_stop_button=True)
 
     async def via_telegram():
         await notify_telegram_web_session(specialist_telegram_id=address.telegram_id, client_name=client_name,

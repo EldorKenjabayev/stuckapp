@@ -30,6 +30,7 @@ class MaxBot:
         # Хранится в памяти, как MemoryStorage в aiogram: при перезапуске черновики теряются
         self._request_drafts: dict[int, RequestDraft] = {}
         self.profile = ProfileFlow(api)
+        self.welcome = screens.WelcomeCard()
         self._commands = {
             'start': self._cmd_start,
             'list': self._show_specializations,
@@ -46,6 +47,8 @@ class MaxBot:
             'tinder': self._show_tinder,
             'supgroups': self._show_support_groups,
             'leave_query': self._begin_request,
+            'stop': self._cmd_stop,
+            'menu': self._cmd_start,
         }
 
     async def handle_update(self, update: dict) -> None:
@@ -62,7 +65,13 @@ class MaxBot:
     # ─── Типы обновлений ──────────────────────────────────
 
     async def _on_bot_started(self, update: dict) -> None:
-        await self._cmd_start(MaxUser.from_payload(update['user']))
+        """Нажата кнопка «Начать»: карточка как описание бота в Telegram, затем приветствие с меню."""
+        user = MaxUser.from_payload(update['user'])
+        try:
+            await self.welcome.send(self.api, user.user_id)
+        except MaxApiError as error:  # без карточки приветствие всё равно должно дойти
+            logger.error('Не удалось отправить приветственную карточку: %s', error)
+        await self._cmd_start(user)
 
     async def _on_bot_added(self, update: dict) -> None:
         logger.info('MAX-бот добавлен в чат chat_id=%s (его можно указать в MAX_REQUESTS_CHAT_ID)',
@@ -134,7 +143,7 @@ class MaxBot:
         await self.profile.show(user.user_id)
 
     async def _cmd_help(self, user: MaxUser) -> None:
-        await screens.send_text(self.api, user.user_id, texts.HELP)
+        await screens.send_text(self.api, user.user_id, texts.HELP, screens.main_menu_rows())
 
     async def _cmd_id(self, user: MaxUser) -> None:
         await screens.send_text(self.api, user.user_id, texts.YOUR_ID.format(user_id=user.user_id))
@@ -148,11 +157,12 @@ class MaxBot:
             return
 
         await screens.send_text(self.api, user.user_id,
-                                texts.SESSION_STARTED.format(specialist=result.specialist_name))
+                                texts.SESSION_STARTED.format(specialist=result.specialist_name),
+                                screens.stop_session_rows())
         if result.specialist_max_id is not None:
             await self._safe_send(result.specialist_max_id,
                                   texts.SPECIALIST_NOTIFY_SESSION.format(client=escape(result.client_name)),
-                                  text_format='html')
+                                  text_format='html', rows=screens.stop_session_rows())
 
     async def _cmd_stop(self, user: MaxUser) -> None:
         # Как в tgbot: сначала веб-сессия специалиста, затем сессия внутри бота
@@ -164,12 +174,12 @@ class MaxBot:
                 logger.error('Не удалось уведомить веб-клиента о завершении сессии %s: %s', web_session.id, error)
             await screens.send_text(self.api, user.user_id,
                                     texts.WEB_SESSION_STOPPED.format(client=escape(web_session.client_name)),
-                                    text_format='html')
+                                    screens.main_menu_rows(), text_format='html')
             return
 
         result = await sync_to_async(services.end_session)(user.user_id)
         if result is None:
-            await screens.send_text(self.api, user.user_id, texts.NO_ACTIVE_SESSIONS)
+            await screens.send_text(self.api, user.user_id, texts.NO_ACTIVE_SESSIONS, screens.main_menu_rows())
             return
 
         if result.partner_max_id is None:
@@ -181,9 +191,9 @@ class MaxBot:
         else:
             await self._safe_send(result.partner_max_id, texts.SESSION_ENDED_BY_SPECIALIST)
 
-        rows = None
+        rows = screens.main_menu_rows()
         if result.ended_by == services.ENDED_BY_CLIENT:
-            rows = [[keyboards.callback_button('Список специальностей', 'list')]]
+            rows = [[keyboards.callback_button('Список специальностей', 'list')], *rows]
         await screens.send_text(self.api, user.user_id, texts.SESSION_ENDED_SELF, rows)
 
     async def _forward_or_show_menu(self, message: IncomingMessage) -> None:
@@ -285,9 +295,10 @@ class MaxBot:
                 logger.warning('Не удалось ответить на callback: %s', error)
         await screens.send_text(self.api, user_id, text)
 
-    async def _safe_send(self, user_id: int, text: str, text_format: str | None = None) -> None:
+    async def _safe_send(self, user_id: int, text: str, text_format: str | None = None,
+                         rows: list[list[dict]] | None = None) -> None:
         """Уведомление собеседнику: ошибка логируется, но не ломает основной сценарий."""
         try:
-            await screens.send_text(self.api, user_id, text, text_format=text_format)
+            await screens.send_text(self.api, user_id, text, rows, text_format=text_format)
         except MaxApiError as error:
             logger.error('Не удалось отправить уведомление пользователю %s: %s', user_id, error)
