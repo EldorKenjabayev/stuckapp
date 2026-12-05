@@ -15,6 +15,8 @@ from maxbot.updates import IncomingMessage, MaxUser
 logger = logging.getLogger(__name__)
 
 ID_CALLBACK = re.compile(r'^(special|specialist|contact)_(\d+)$')
+# Кнопка «Старт» в MAX приходит как обычный текст, а не как команда /start
+START_TEXTS = frozenset({'старт', 'start', 'начать'})
 MAX_TEXT_LENGTH = 4000
 
 
@@ -217,6 +219,10 @@ class MaxBot:
         partner = await sync_to_async(services.find_partner)(sender.user_id)
         if partner is not None:
             await self._forward_to_partner(message, partner)
+            return
+        if message.text.strip().lower() in START_TEXTS:
+            # Вне сессии «Старт» = /start; внутри сессии слово остаётся обычным сообщением собеседнику
+            await self._start_with_welcome(sender)
             return
         if await sync_to_async(services.is_specialist)(sender.user_id):
             await self._handle_specialist_without_session(message)

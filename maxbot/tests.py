@@ -198,6 +198,30 @@ class MaxBotFlowTests(TestCase):
         self.assertIn(texts.GREETING_SPECIALIST_IN_SESSION, greeting['text'])
         self.assertEqual([b['payload'] for b in keyboard_buttons(greeting)], ['profile', 'stop'])
 
+    def test_start_button_text_shows_greeting_for_specialist(self):
+        # В MAX кнопка «Старт» отправляет обычный текст «Старт», а не команду /start
+        self.make_specialist('Анна', max_user_id=300)
+
+        self.handle(message_update(300, 'Старт'))
+
+        self.assertIn('Вы вошли как специалист', self.sent_to(300)[-1]['text'])
+        self.assertEqual([b['payload'] for b in keyboard_buttons(self.sent_to(300)[-1])], ['profile'])
+
+    def test_start_button_text_shows_menu_for_client(self):
+        self.handle(message_update(100, 'Start'))
+
+        self.assertEqual([b['payload'] for b in keyboard_buttons(self.api.sent[-1])],
+                         ['list', 'tinder', 'supgroups', 'leave_query'])
+
+    def test_start_word_during_session_is_forwarded_not_intercepted(self):
+        specialist = self.make_specialist('Анна', max_user_id=300)
+        self.make_client('Иван', max_user_id=100)
+        self.handle(callback_update(100, f'contact_{specialist.id}'))
+
+        self.handle(message_update(100, 'старт'))
+
+        self.assertEqual(self.sent_to(300)[-1]['text'], 'старт')
+
     def test_main_menu_button_shows_menu_without_welcome_card(self):
         self.handle(callback_update(100, 'menu'))
 
