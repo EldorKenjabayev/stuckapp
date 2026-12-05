@@ -263,18 +263,18 @@ class MaxBotFlowTests(TestCase):
         self.assertIn('Начато общение со специалистом', self.sent_to(100)[-1]['text'])
         self.assertEqual(self.sent_to(300)[-1]['text_format'], 'html')
 
-    def test_contact_rejected_when_free_session_with_this_specialist_used(self):
+    def test_client_can_start_session_again_with_same_specialist(self):
         specialist = self.make_specialist('Анна', max_user_id=300)
         client = self.make_client('Иван', max_user_id=100)
-        client.connected_specialists.add(specialist)
+        client.connected_specialists.add(specialist)  # уже общались раньше — это не мешает
 
         self.handle(callback_update(100, f'contact_{specialist.id}'))
 
-        self.assertEqual(self.api.answers, [('cb.1', texts.FREE_SESSION_USED)])
         specialist.refresh_from_db()
-        self.assertIsNone(specialist.client_id)
+        self.assertEqual(specialist.client_id, client.id)
+        self.assertIn('Начато общение со специалистом', self.sent_to(100)[-1]['text'])
 
-    def test_free_session_is_counted_per_specialist(self):
+    def test_session_history_is_kept_per_specialist(self):
         used = self.make_specialist('Анна', max_user_id=300)
         other = self.make_specialist('Мария', max_user_id=301)
         client = self.make_client('Иван', max_user_id=100)
@@ -344,7 +344,7 @@ class MaxBotFlowTests(TestCase):
 
         self.assertEqual([message['text'] for message in self.api.sent], [texts.PARTNER_IN_TELEGRAM])
 
-    def test_stop_ends_session_and_specialist_cannot_be_taken_again_for_free(self):
+    def test_stop_ends_session_and_client_can_start_again(self):
         specialist = self.make_specialist('Анна', max_user_id=300)
         client = self.make_client('Иван', max_user_id=100)
         self.handle(callback_update(100, f'contact_{specialist.id}'))
@@ -358,6 +358,45 @@ class MaxBotFlowTests(TestCase):
         self.assertTrue(client.connected_specialists.filter(pk=specialist.pk).exists())
         self.assertIn('Сессия завершена', self.sent_to(300)[-1]['text'])
         self.assertEqual(self.sent_to(100)[-1]['text'], texts.SESSION_ENDED_SELF)
+
+        self.handle(callback_update(100, f'contact_{specialist.id}'))
+
+        specialist.refresh_from_db()
+        self.assertEqual(specialist.client_id, client.id)
+
+    def test_message_reaches_specialist_after_role_was_removed_mid_profile_edit(self):
+        # Случай из production: бывший специалист начал менять имя, роль сняли, затем он открыл сессию как клиент
+        former = self.make_specialist('Тёма', max_user_id=200)
+        specialist = self.make_specialist('Тема', max_user_id=300)
+        self.handle(callback_update(200, 'profile_edit_name'))
+        former.delete()
+
+        self.handle(callback_update(200, f'contact_{specialist.id}'))
+        self.handle(message_update(200, 'Привет'))
+
+        self.assertEqual(self.sent_to(300)[-1]['text'], 'Привет')
+        self.assertNotIn(texts.PROFILE_ONLY_SPECIALISTS, [message['text'] for message in self.sent_to(200)])
+
+    def test_message_after_role_removed_is_not_taken_as_profile_value(self):
+        former = self.make_specialist('Тёма', max_user_id=200)
+        self.handle(callback_update(200, 'profile_edit_name'))
+        former.delete()
+
+        self.handle(message_update(200, 'Привет'))
+
+        self.assertEqual([b['payload'] for b in keyboard_buttons(self.api.sent[-1])],
+                         ['list', 'tinder', 'supgroups', 'leave_query'])
+
+    def test_button_press_cancels_unfinished_request(self):
+        specialist = self.make_specialist('Анна', max_user_id=300)
+        self.make_client('Иван', max_user_id=100)
+        self.handle(callback_update(100, 'leave_query'))
+
+        self.handle(callback_update(100, f'contact_{specialist.id}'))
+        self.handle(message_update(100, 'Привет'))
+
+        self.assertEqual(self.sent_to(300)[-1]['text'], 'Привет')
+        self.assertFalse(UserRequest.objects.exists())
 
     def test_specialist_photo_is_saved_outside_session(self):
         specialist = self.make_specialist('Анна', max_user_id=300)
@@ -557,6 +596,14 @@ class SpecialistProfileTests(TestCase):
     def test_new_command_cancels_unfinished_edit(self):
         self.handle(callback_update(300, 'profile_edit_name'))
         self.handle(message_update(300, '/help'))
+        self.handle(message_update(300, 'Это не имя'))
+
+        self.specialist.refresh_from_db()
+        self.assertEqual(self.specialist.name, 'Анна')
+
+    def test_button_press_cancels_unfinished_edit(self):
+        self.handle(callback_update(300, 'profile_edit_name'))
+        self.handle(callback_update(300, 'menu'))
         self.handle(message_update(300, 'Это не имя'))
 
         self.specialist.refresh_from_db()

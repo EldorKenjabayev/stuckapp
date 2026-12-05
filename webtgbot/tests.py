@@ -1,7 +1,9 @@
+import json
 from unittest import mock
 
 from asgiref.sync import async_to_sync
 from django.test import SimpleTestCase, TestCase
+from django.urls import reverse
 
 from maxbot.api import MaxApiError
 from tgbot.models import Specialist, Specialization, TelegramUser
@@ -56,3 +58,24 @@ class DeliverClientMessageTests(TestCase):
         _, send_telegram = self.deliver(message, max_error=MaxApiError(0, 'not.configured', 'нет токена'))
 
         send_telegram.assert_awaited_once_with(message.id)
+
+
+class CreateSessionTests(TestCase):
+    """Ограничения на повторную сессию с тем же специалистом нет."""
+
+    def test_client_can_start_session_again_with_same_specialist(self):
+        specialization = Specialization.objects.create(name='Психолог')
+        specialist = Specialist.objects.create(
+            telegram_user=TelegramUser.objects.create(first_name='Анна', telegram_id=1),
+            specialization=specialization, name='Анна')
+        web_user = WebUser.objects.create(name='Иван')
+        ChatSession.objects.create(client=web_user, specialist=specialist, is_active=False)  # прошлая сессия
+
+        with mock.patch('webtgbot.views.notify_session_started', new=mock.AsyncMock()):
+            response = self.client.post(
+                reverse('webtgbot:create_session'),
+                data=json.dumps({'token': web_user.session_token, 'specialist_id': specialist.id}),
+                content_type='application/json')
+
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertTrue(ChatSession.objects.filter(client=web_user, specialist=specialist, is_active=True).exists())

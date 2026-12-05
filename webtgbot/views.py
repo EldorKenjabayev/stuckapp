@@ -288,15 +288,7 @@ def create_session(request):
 
         specialist = get_object_or_404(Specialist, id=specialist_id, is_active=True)
 
-        # Проверяем, была ли УЖЕ сессия в прошлом
-        past_session = ChatSession.objects.filter(
-            client=client, specialist=specialist
-        ).first()
-
-        if past_session and not past_session.is_active:
-            return JsonResponse({
-                'error': 'Вы уже использовали свою 30-минутную бесплатную сессию с этим специалистом.'
-            }, status=400)
+        # Повторная сессия с тем же специалистом разрешена — ограничений по числу сессий нет
 
         # Проверяем активную сессию клиента со ВСЕМИ специалистами
         active_client_session = ChatSession.objects.filter(

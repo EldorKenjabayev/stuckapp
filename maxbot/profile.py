@@ -86,6 +86,9 @@ class ProfileFlow:
         field = self._editing.get(user_id)
         if field is None:
             return False
+        if not await sync_to_async(services.is_specialist)(user_id):
+            self.reset(user_id)  # роль специалиста сняли во время изменения — это обычное сообщение
+            return False
 
         if field == FIELD_PHOTO:
             photo_token = message.first_attachment_token('image')

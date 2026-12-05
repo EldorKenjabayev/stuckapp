@@ -137,9 +137,7 @@ def create_relation(client_id: int, specialist_id: int):
             print(f"Client with ID {client_id} already has a specialist.")
             return False, "У вас уже есть активная сессия."
 
-        # Проверяем, использовал ли клиент бесплатную сессию с этим специалистом
-        if client.connected_specialists.filter(id=specialist_id).exists():
-            return False, "Вы уже использовали бесплатную сессию с этим специалистом."
+        # Повторная сессия с тем же специалистом разрешена — ограничений по числу сессий нет
         # Устанавливаем связь (atomic: nosoz holat yaratmaslik uchun)
         try:
             with transaction.atomic():
@@ -147,7 +145,7 @@ def create_relation(client_id: int, specialist_id: int):
                 client.save()
                 specialist.client = client
                 specialist.save()
-                client.connected_specialists.add(specialist)  # juftlikni eslab qolish (1 marta)
+                client.connected_specialists.add(specialist)  # faqat tarix: kim bilan gaplashgan (cheklov emas)
         except IntegrityError as ie:
             print(f"IntegrityError: {ie}")
             return False, "Специалист уже занят. Попробуйте позже."

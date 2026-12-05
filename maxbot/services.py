@@ -175,8 +175,10 @@ def get_specialist_card(specialist_id: int) -> SpecialistCard | None:
 # ─── Сессии клиент ↔ специалист ───────────────────────────
 
 def start_session(client_max_id: int, specialist_id: int) -> SessionStart:
-    """Правила create_relation из tgbot: зависшая связь (>24 ч) снимается, занятость в веб-чате учитывается,
-    бесплатная сессия — один раз с каждым специалистом (Client.connected_specialists)."""
+    """Правила create_relation из tgbot: зависшая связь (>24 ч) снимается, занятость в веб-чате учитывается.
+
+    Повторная сессия с тем же специалистом разрешена; connected_specialists — только история.
+    """
     with transaction.atomic():
         client = _client_for_session(client_max_id)
         if client is None:
@@ -192,8 +194,6 @@ def start_session(client_max_id: int, specialist_id: int) -> SessionStart:
             return SessionStart(ok=False, error=texts.SPECIALIST_BUSY_IN_WEB.format(minutes=web_busy_minutes))
         if client.specialist_id is not None or Specialist.objects.filter(client=client).exists():
             return SessionStart(ok=False, error=texts.CLIENT_HAS_SESSION)
-        if client.connected_specialists.filter(pk=specialist.pk).exists():
-            return SessionStart(ok=False, error=texts.FREE_SESSION_USED)
 
         # Атомарный «захват» специалиста: если Telegram-бот успел раньше, обновится 0 строк
         now = timezone.now()
@@ -201,7 +201,7 @@ def start_session(client_max_id: int, specialist_id: int) -> SessionStart:
         if not taken:
             return SessionStart(ok=False, error=texts.SPECIALIST_BUSY)
         Client.objects.filter(pk=client.pk).update(specialist=specialist, updated_at=now)
-        client.connected_specialists.add(specialist)  # с этим специалистом бесплатная сессия использована
+        client.connected_specialists.add(specialist)  # история: с кем клиент уже общался
 
     return SessionStart(
         ok=True,
@@ -212,7 +212,7 @@ def start_session(client_max_id: int, specialist_id: int) -> SessionStart:
 
 
 def end_session(max_user_id: int) -> SessionEnd | None:
-    """Как end_active_relation в tgbot: разрываем связь и отмечаем, что бесплатная сессия использована."""
+    """Как end_active_relation в tgbot: разрываем связь клиента и специалиста."""
     with transaction.atomic():
         client = (Client.objects.select_related('telegram_user', 'specialist__telegram_user')
                   .filter(telegram_user__max_user_id=max_user_id, specialist__isnull=False).first())
@@ -278,7 +278,7 @@ def _specialist_in_session(specialist: Specialist) -> bool:
 
 
 def _unlink(client: Client, specialist: Specialist) -> None:
-    """Учёт бесплатной сессии ведётся в connected_specialists при старте, здесь только разрыв связи."""
+    """Только разрыв связи; история (connected_specialists) пишется при старте сессии."""
     now = timezone.now()
     Specialist.objects.filter(pk=specialist.pk).update(client=None, updated_at=now)
     Client.objects.filter(pk=client.pk).update(specialist=None, updated_at=now)

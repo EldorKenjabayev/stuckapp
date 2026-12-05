@@ -2,7 +2,7 @@ from asgiref.sync import async_to_sync
 from django.contrib.auth.models import User
 from django.test import TestCase
 
-from tgbot.logics.order import get_specialist_dict, get_specialists_dict
+from tgbot.logics.order import create_relation, get_specialist_dict, get_specialists_dict
 from tgbot.models import Client, Specialist, Specialization, TelegramUser
 
 
@@ -120,3 +120,21 @@ class MaxOnlySpecialistsHiddenInTelegramTests(TestCase):
     def test_tinder_never_picks_max_only_specialist(self):
         for _ in range(5):
             self.assertEqual(async_to_sync(get_specialists_dict)()['id'], self.telegram_specialist.id)
+
+
+class RepeatSessionTests(TestCase):
+    """Ограничения на повторную сессию с тем же специалистом нет."""
+
+    def test_client_can_start_session_again_with_same_specialist(self):
+        specialization = Specialization.objects.create(name='Психолог')
+        specialist = Specialist.objects.create(
+            telegram_user=TelegramUser.objects.create(first_name='Анна', telegram_id=1),
+            specialization=specialization, name='Анна')
+        client = Client.objects.create(telegram_user=TelegramUser.objects.create(first_name='Иван', telegram_id=2))
+        client.connected_specialists.add(specialist)  # уже общались раньше
+
+        ok, error = async_to_sync(create_relation)(client.id, specialist.id)
+
+        self.assertTrue(ok, error)
+        specialist.refresh_from_db()
+        self.assertEqual(specialist.client_id, client.id)

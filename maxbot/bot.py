@@ -112,6 +112,10 @@ class MaxBot:
 
         if await self.profile.handle_callback(user, payload):
             return
+        # Любая другая кнопка — выход из незаконченного изменения профиля и заявки,
+        # иначе следующее сообщение собеседнику попадёт в профиль или в заявку
+        self.profile.reset(user.user_id)
+        self._request_drafts.pop(user.user_id, None)
         simple_handler = self._simple_callbacks.get(payload)
         if simple_handler is not None:
             await simple_handler(user)
